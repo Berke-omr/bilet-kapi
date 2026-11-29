@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Bilet Kontrol</title>
+  <!--
+    Index.html: Kapıdaki telefonlarda açılan okutma ekranı.
+    Akış: PIN → kamera açılır → QR okununca sunucuya sorulur → büyük renkli
+    sonuç 2,5-3 sn görünür → otomatik olarak yeni okutmaya dönülür.
+
+    Bu dosya iki yerde çalışır:
+      1) Apps Script Web App içinde (google.script.run ile konuşur)
+      2) GitHub Pages'te (iPhone'da canlı kamera için). Bu durumda aşağıdaki
+         script'in başındaki API_URL'ye Web App linkini (/exec) yapıştırın.
+  -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --panel: #1e293b; --line: #334155; --text: #f8fafc; --muted: #94a3b8;
+      --accent: #38bdf8; --ok: #4ade80;
+      --green: #15803d; --orange: #c2410c; --red: #b91c1c; --gray: #475569;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    [hidden] { display: none !important; }
+    button { font-family: inherit; }
+
+    /* ---------- PIN ekranı ---------- */
+    #pinScreen {
+      min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 16px; padding: 24px; text-align: center;
+    }
+    #pinScreen h1 { margin: 0; font-size: 26px; }
+    #pinScreen p { margin: 0; color: var(--muted); }
+    #pinForm { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+    #pinInput {
+      width: 220px; padding: 14px; font-size: 32px; letter-spacing: 10px; text-align: center;
+      border-radius: 14px; border: 2px solid var(--line); background: var(--panel); color: var(--text);
+    }
+    .btn {
+      padding: 14px 28px; font-size: 18px; font-weight: 700; border: 0; border-radius: 14px;
+      background: var(--accent); color: #082f49;
+    }
+    .btn:disabled { opacity: .5; }
+    #pinMsg { min-height: 1.4em; color: #fca5a5; }
+
+    /* ---------- Okutma ekranı ---------- */
+    header {
+      position: sticky; top: 0; z-index: 2; background: var(--panel);
+      padding: 10px 16px 0; border-bottom: 1px solid var(--line);
+    }
+    .head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .counter { font-size: 22px; font-weight: 700; white-space: nowrap; }
+    .counter b { font-size: 30px; color: var(--ok); }
+    .counter .total b { color: var(--text); }
+    .head-right { display: flex; align-items: center; gap: 10px; }
+    #net { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+    #net.on { background: var(--ok); }
+    #net.off { background: #f87171; }
+    #logoutBtn {
+      background: none; border: 1px solid var(--line); color: var(--muted);
+      border-radius: 8px; padding: 6px 10px; font-size: 14px;
+    }
+    .progress { height: 4px; margin: 10px -16px 0; background: var(--line); }
+    .progress i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .4s; }
+
+    #tapHint {
+      width: 100%; max-width: 480px; padding: 10px 14px; border-radius: 12px; text-align: center;
+      background: #713f12; color: #fef3c7; font-size: 15px;
+    }
+    main { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 14px 16px 28px; }
+    #reader {
+      width: 100%; max-width: 480px; min-height: 260px; border-radius: 18px;
+      overflow: hidden; background: #000;
+    }
+    #reader video { display: block; width: 100% !important; height: auto !important; }
+    #camMsg {
+      width: 100%; max-width: 480px; padding: 14px; border-radius: 14px; text-align: center;
+      background: var(--panel); border: 1px solid var(--line);
+    }
+    #camErr { color: #fca5a5; margin-bottom: 12px; line-height: 1.35; }
+    .cam-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+    .btn-alt { background: var(--line); color: var(--text); display: inline-block; }
+    .hint { color: var(--muted); font-size: 15px; text-align: center; margin: 0; }
+    #manualForm { display: flex; gap: 8px; width: 100%; max-width: 480px; }
+    #manualId {
+      flex: 1; min-width: 0; padding: 14px; font-size: 20px; letter-spacing: 2px;
+      font-family: ui-monospace, Menlo, Consolas, monospace; text-transform: uppercase;
+      border-radius: 14px; border: 2px solid var(--line); background: var(--panel); color: var(--text);
+    }
+    #manualId::placeholder { letter-spacing: 0; font-family: inherit; text-transform: none; font-size: 16px; }
+
+    /* ---------- Tam ekran sonuç ---------- */
+    #overlay {
+      position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; padding: 24px; text-align: center; color: #fff;
+    }
+    #overlay.r-valid   { background: var(--green); }
+    #overlay.r-used    { background: var(--orange); }
+    #overlay.r-invalid { background: var(--red); }
+    #overlay.r-gray    { background: var(--gray); }
+    #overlay.r-pending { background: rgba(15, 23, 42, .94); }
+    #rIcon { font-size: 110px; line-height: 1; }
+    #rTitle { margin-top: 14px; font-size: 40px; font-weight: 800; line-height: 1.1; }
+    #rName { margin-top: 22px; font-size: 36px; font-weight: 700; line-height: 1.15; word-break: break-word; }
+    #rDetail { margin-top: 12px; font-size: 24px; line-height: 1.3; opacity: .95; }
+    #rHint { position: absolute; bottom: 24px; left: 0; right: 0; font-size: 14px; opacity: .7; }
+    #rBar {
+      position: absolute; left: 0; top: 0; width: 100%; height: 10px;
+      background: rgba(255, 255, 255, .75); transform-origin: left;
+    }
+    #rBar.run { animation: shrink var(--dur) linear forwards; }
+    @keyframes shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+    .spinner {
+      width: 90px; height: 90px; border-radius: 50%; margin: 0 auto;
+      border: 10px solid rgba(255, 255, 255, .2); border-top-color: #fff;
+      animation: spin .8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+
+  <!-- PIN ekranı -->
+  <section id="pinScreen" hidden>
+    <h1>🎟️ Bilet Kontrol</h1>
+    <p>Devam etmek için PIN girin</p>
+    <form id="pinForm" autocomplete="off">
+      <input id="pinInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" required>
+      <button id="pinBtn" class="btn" type="submit">Giriş</button>
+    </form>
+    <div id="pinMsg"></div>
+  </section>
+
+  <!-- Okutma ekranı -->
+  <section id="app" hidden>
+    <header>
+      <div class="head-row">
+        <div class="counter">
+          Giren: <b id="entered">–</b> <span class="total">/ Toplam: <b id="total">–</b></span>
+        </div>
+        <div class="head-right">
+          <span id="net" title="Bağlantı"></span>
+          <button id="logoutBtn" type="button">Çıkış</button>
+        </div>
+      </div>
+      <div class="progress"><i id="progressFill"></i></div>
+    </header>
+
+    <main>
+      <div id="tapHint" hidden>🔊 Ses ve titreşim için ekrana bir kez dokunun</div>
+      <div id="reader"></div>
+      <div id="camMsg" hidden>
+        <div id="camErr"></div>
+        <div class="cam-actions">
+          <button id="camBtn" class="btn" type="button">Kamerayı başlat</button>
+          <!-- Yedek: canlı kamera açılmazsa telefonun kendi kamerasıyla fotoğraf çekip QR'ı okur -->
+          <label class="btn btn-alt" for="photoInput">📷 Fotoğrafla okut</label>
+        </div>
+        <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
+        <div id="photoDecoder" hidden></div>
+      </div>
+      <p class="hint">QR'ı çerçeveye tutun. Okunmazsa BiletID'yi elle girin:</p>
+      <form id="manualForm" autocomplete="off">
+        <input id="manualId" type="text" placeholder="BiletID" autocapitalize="characters"
+               autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <button class="btn" type="submit">Kontrol</button>
+      </form>
+    </main>
+  </section>
+
+  <!-- Sonuç (tam ekran) -->
+  <div id="overlay" hidden>
+    <div id="rBar"></div>
+    <div id="rIcon"></div>
+    <div id="rTitle"></div>
+    <div id="rName"></div>
+    <div id="rDetail"></div>
+    <div id="rHint"></div>
+  </div>
+
+<script>
+  // ============================== AYARLAR ==============================
+
+  // GitHub Pages'te kullanırken: Apps Script Web App linkini (/exec ile biten) tırnakların arasına yapıştırın.
+  // Apps Script içinde açıldığında bu satır kullanılmaz, boş kalabilir.
+  const API_URL = 'https://script.google.com/macros/s/AKfycbwT_wxJapMMp7CKs8ASnzYvLgPlFwFInRBNSyyfnfxwXkQrjLzRbkAF3FYQ8fyBcxEk/exec';
+
+  const RESULT_MS = { valid: 2500, used: 3000, invalid: 3000, busy: 2000, error: 2500, unreadable: 2500 };
+  const SAME_CODE_COOLDOWN_MS = 5000; // Aynı QR, sonuç kapandıktan sonra bu süre yok sayılır
+  const STATS_REFRESH_MS = 15000;     // Diğer telefonların girişleri için sayaç yenileme
+  const TOKEN_KEY = 'biletKontrolToken';
+
+  // Her sonucun görünümü, sesi ve titreşimi
+  const VIEW = {
+    valid:   { cls: 'r-valid',   icon: '✅', title: 'GEÇERLİ BİLET',     vibrate: [120] },
+    used:    { cls: 'r-used',    icon: '⚠️', title: 'BU BİLET ZATEN KULLANILMIŞ', vibrate: [150, 80, 150, 80, 150] },
+    invalid: { cls: 'r-invalid', icon: '❌', title: 'GEÇERSİZ BİLET',    vibrate: [500] },
+    busy:    { cls: 'r-gray',    icon: '⏳', title: 'Sistem meşgul',     vibrate: [60, 60, 60] },
+    error:   { cls: 'r-gray',    icon: '📶', title: 'Bağlantı hatası',   vibrate: [60, 60, 60] },
+    unreadable: { cls: 'r-gray', icon: '🔍', title: 'QR okunamadı',      vibrate: [60, 60, 60] },
+  };
+  // [frekans Hz, başlangıç sn, süre sn, dalga tipi]
+  const SOUNDS = {
+    valid:   [[880, 0, 0.12, 'sine'], [1320, 0.13, 0.22, 'sine']],
+    used:    [[620, 0, 0.14, 'square'], [620, 0.2, 0.14, 'square'], [620, 0.4, 0.14, 'square']],
+    invalid: [[190, 0, 0.6, 'sawtooth']],
+    busy:    [[440, 0, 0.25, 'triangle']],
+    error:   [[440, 0, 0.25, 'triangle']],
+    unreadable: [[440, 0, 0.25, 'triangle']],
+  };
+
+  // ============================== DURUM ==============================
+  const $ = (id) => document.getElementById(id);
+  let token = storageGet(TOKEN_KEY);
+  let scanner = null;
+  let cameraOn = false;
+  let busy = false;          // Sonuç ekranı açıkken yeni okutma yapılmaz
+  let lastCode = '';
+  let lastEnd = 0;
+  let reqSeq = 0;            // İptal edilen isteklerin geç gelen cevaplarını yok saymak için
+  let hideTimer = null;
+  let statsTimer = null;
+  let audioCtx = null;
+  let wakeLock = null;
+  let userTapped = false;    // Tarayıcılar ses/titreşimi ancak ilk dokunuştan sonra açar
+
+  // ============================== YARDIMCILAR ==============================
+  function storageGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function storageSet(key, value) {
+    try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (e) {}
+  }
+
+  // Apps Script içinde mi açıldık, yoksa GitHub Pages gibi ayrı bir sitede mi?
+  const IN_APPS_SCRIPT = !!(window.google && google.script && google.script.run);
+
+  /**
+   * Sunucu çağrısı. Apps Script içinde google.script.run, GitHub Pages'te
+   * fetch → Code.gs'deki doPost kullanılır. İkisi de aynı cevabı döner.
+   */
+  function server(fn, ...args) {
+    if (IN_APPS_SCRIPT) {
+      return new Promise((resolve, reject) => {
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](...args);
+      });
+    }
+    return callApi(fn, args);
+  }
+
+  async function callApi(fn, args) {
+    if (!API_URL) throw new Error('API_URL ayarlanmamış. index.html içindeki API_URL satırına Web App linkini yapıştırın.');
+    const body = fn === 'login' ? { action: fn, pin: args[0] } : { action: fn, token: args[0], id: args[1] };
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // CORS ön kontrolü olmasın
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error('Sunucu hatası (' + res.status + ')');
+    const data = await res.json();
+    if (data && data.serverError) throw new Error(data.serverError);
+    return data;
+  }
+
+  /** Sunucudaki normalizeId_ ile aynı: büyük harf, sadece harf/rakam. */
+  function normalizeId(text) {
+    return String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  function setNet(ok) { $('net').className = ok ? 'on' : 'off'; }
+
+  // ============================== AÇILIŞ / PIN ==============================
+  window.addEventListener('load', async () => {
+    if (token) {
+      try {
+        const s = await server('getStats', token);
+        if (s && s.auth !== false) { updateStats(s); enterApp(); return; }
+      } catch (e) { /* PIN ekranına düş */ }
+    }
+    showPin('');
+  });
+
+  function showPin(message) {
+    $('app').hidden = true;
+    $('pinScreen').hidden = false;
+    $('pinMsg').textContent = message || '';
+    $('pinInput').focus();
+  }
+
+  $('pinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    unlockAudio(); // iPhone'da ses ancak bir dokunuştan sonra açılabiliyor
+    const pin = $('pinInput').value.trim();
+    if (!pin) return;
+    $('pinBtn').disabled = true;
+    $('pinMsg').textContent = 'Kontrol ediliyor…';
+    try {
+      const r = await server('login', pin);
+      if (r.ok) {
+        token = r.token;
+        storageSet(TOKEN_KEY, token);
+        $('pinInput').value = '';
+        $('pinMsg').textContent = '';
+        enterApp();
+      } else {
+        $('pinMsg').textContent = r.error;
+      }
+    } catch (err) {
+      $('pinMsg').textContent = 'Bağlantı hatası: ' + err.message;
+    } finally {
+      $('pinBtn').disabled = false;
+    }
+  });
+
+  function enterApp() {
+    $('pinScreen').hidden = true;
+    $('app').hidden = false;
+    $('tapHint').hidden = userTapped; // Kayıtlı oturumla açıldıysa henüz dokunulmamış olabilir
+    startCamera();
+    refreshStats();
+    requestWakeLock();
+    clearInterval(statsTimer);
+    statsTimer = setInterval(() => { if (!document.hidden) refreshStats(); }, STATS_REFRESH_MS);
+  }
+
+  /** Token geçersiz (süre doldu / PIN değişti) → PIN ekranına dön. */
+  function sessionExpired(message) {
+    token = null;
+    storageSet(TOKEN_KEY, null);
+    clearInterval(statsTimer);
+    stopCamera();
+    showPin(message);
+  }
+
+  $('logoutBtn').addEventListener('click', () => {
+    if (confirm('Çıkış yapılsın mı? Tekrar girmek için PIN gerekecek.')) sessionExpired('');
+  });
+
+  // ============================== KAMERA ==============================
+  async function startCamera() {
+    if (cameraOn) return;
+    $('camBtn').disabled = true;
+    $('camBtn').textContent = 'Başlatılıyor…';
+    try {
+      if (typeof Html5Qrcode === 'undefined') {
+        throw new Error('Kamera kütüphanesi yüklenemedi (internet?). Elle giriş kullanılabilir.');
+      }
+      if (!scanner) {
+        scanner = new Html5Qrcode('reader', {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          useBarCodeDetectorIfSupported: true, // Android'de daha hızlı okuma
+          verbose: false,
+        });
+      }
+      await scanner.start(
+        { facingMode: 'environment' }, // Arka kamera
+        {
+          fps: 10,
+          qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; },
+        },
+        onScan,
+        () => {} // Her karede "QR bulunamadı" hatası gelir; yok sayılır
+      );
+      cameraOn = true;
+      $('camMsg').hidden = true;
+    } catch (err) {
+      const text = String(err && err.message ? err.message : err);
+      const denied = /NotAllowed|Permission/i.test(text);
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      if (denied && IN_APPS_SCRIPT && isIOS) {
+        $('camErr').textContent = 'iPhone, Google Apps Script sayfasında canlı kameraya izin vermiyor. ' +
+          'Canlı okutma için GitHub Pages linkini kullanın. Şimdilik "Fotoğrafla okut" veya elle giriş çalışır.';
+      } else if (denied) {
+        $('camErr').textContent = 'Kamera izni verilmedi. iPhone: Ayarlar → (Safari veya Chrome) → Kamera → İzin Ver. ' +
+          'Android: adres çubuğundaki kilit simgesi → İzinler → Kamera. Sonra "Kamerayı başlat"a basın.';
+      } else {
+        $('camErr').textContent = 'Kamera açılamadı: ' + text;
+      }
+      $('camMsg').hidden = false;
+    } finally {
+      $('camBtn').disabled = false;
+      $('camBtn').textContent = 'Kamerayı başlat';
+    }
+  }
+
+  function stopCamera() {
+    if (scanner && cameraOn) {
+      cameraOn = false;
+      scanner.stop().catch(() => {});
+    }
+  }
+
+  $('camBtn').addEventListener('click', () => { unlockAudio(); startCamera(); });
+
+  // ---------- Fotoğrafla okut (yedek) ----------
+  $('photoInput').addEventListener('change', async () => {
+    const file = $('photoInput').files[0];
+    $('photoInput').value = ''; // Aynı dosya tekrar seçilebilsin
+    if (!file || busy) return;
+    unlockAudio();
+    busy = true;
+    showPending('Fotoğraf okunuyor…');
+    const seq = reqSeq; // Kullanıcı bekleme ekranına dokunup iptal ederse reqSeq artar
+    let code = '';
+    try {
+      if (typeof Html5Qrcode === 'undefined') throw new Error('kütüphane yok');
+      const decoder = new Html5Qrcode('photoDecoder', { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE], verbose: false });
+      code = normalizeId(await decoder.scanFile(await shrinkImage(file), false));
+    } catch (e) { /* QR bulunamadı */ }
+    if (seq !== reqSeq) return; // İptal edildi
+    if (!code) {
+      showResult('unreadable', {}, '');
+      return;
+    }
+    checkTicket(code);
+  });
+
+  /** Telefon fotoğrafları çok büyük; QR okuma hızlı olsun diye küçültülür. */
+  async function shrinkImage(file, maxPx = 1400) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const s = Math.min(1, maxPx / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * s);
+      c.height = Math.round(bmp.height * s);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
+      return new File([blob], 'qr.jpg', { type: 'image/jpeg' });
+    } catch (e) {
+      return file; // Küçültülemezse orijinali dene
+    }
+  }
+
+  // ============================== OKUTMA ==============================
+  function onScan(decodedText) {
+    const code = normalizeId(decodedText);
+    if (!code || busy) return;
+    // Aynı kişi QR'ı tutmaya devam ederse tekrar tekrar "kullanılmış" çıkmasın
+    if (code === lastCode && Date.now() - lastEnd < SAME_CODE_COOLDOWN_MS) return;
+    checkTicket(code);
+  }
+
+  $('manualForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    unlockAudio();
+    const code = normalizeId($('manualId').value);
+    if (!code || busy) return;
+    $('manualId').value = '';
+    $('manualId').blur(); // Klavye kapansın, sonuç tam görünsün
+    checkTicket(code);
+  });
+
+  function checkTicket(code) {
+    busy = true;
+    lastCode = code;
+    const seq = ++reqSeq;
+    showPending(code);
+
+    server('checkIn', token, code)
+      .then((r) => {
+        if (seq !== reqSeq) return; // Bu istek iptal edilmişti
+        setNet(true);
+        if (r.auth === false) {
+          hideOverlay();
+          busy = false;
+          sessionExpired('Oturum süresi doldu veya PIN değişti. PIN\'i tekrar girin.');
+          return;
+        }
+        if (r.stats) updateStats(r.stats);
+        showResult(r.result, r, code);
+      })
+      .catch((err) => {
+        if (seq !== reqSeq) return;
+        setNet(false);
+        showResult('error', { message: err && err.message }, code);
+      });
+  }
+
+  // ============================== SONUÇ EKRANI ==============================
+  function showPending(code) {
+    clearTimeout(hideTimer);
+    const o = $('overlay');
+    o.className = 'r-pending';
+    o.dataset.state = 'pending';
+    $('rBar').className = '';
+    $('rIcon').innerHTML = '<div class="spinner"></div>';
+    $('rTitle').textContent = 'Kontrol ediliyor…';
+    $('rName').textContent = '';
+    $('rDetail').textContent = code.length > 24 ? code.slice(0, 24) + '…' : code;
+    $('rHint').textContent = 'İptal etmek için dokunun';
+    o.hidden = false;
+  }
+
+  function showResult(kind, r, code) {
+    const view = VIEW[kind] || VIEW.error;
+    let name = '';
+    let detail = '';
+
+    if (kind === 'valid') {
+      name = r.name || '(isimsiz)';
+      detail = [r.type, 'Giriş: ' + r.time].filter(Boolean).join(' · ');
+    } else if (kind === 'used') {
+      name = r.name || '';
+      detail = 'İlk giriş: ' + r.firstTime;
+      if (r.agoSec != null && r.agoSec < 120) detail += ' (' + r.agoSec + ' sn önce)';
+    } else if (kind === 'invalid') {
+      const shown = r.id || code;
+      detail = 'Kod: ' + (shown.length > 24 ? shown.slice(0, 24) + '…' : shown);
+    } else if (kind === 'busy') {
+      detail = 'Lütfen tekrar okutun.';
+    } else if (kind === 'unreadable') {
+      detail = 'QR\'ı yakından ve net çekin ya da BiletID\'yi elle girin.';
+    } else {
+      detail = 'İnterneti kontrol edip tekrar okutun.';
+    }
+
+    const o = $('overlay');
+    o.className = view.cls;
+    o.dataset.state = 'result';
+    o.dataset.kind = kind;
+    $('rIcon').textContent = view.icon;
+    $('rTitle').textContent = view.title;
+    $('rName').textContent = name;      // textContent: isimdeki özel karakterler HTML olarak çalışmaz
+    $('rDetail').textContent = detail;
+    $('rHint').textContent = 'Hemen kapatmak için dokunun';
+    o.hidden = false;
+
+    // Üstteki geri sayım çubuğu
+    const ms = RESULT_MS[kind] || 2500;
+    const bar = $('rBar');
+    bar.className = '';
+    bar.style.setProperty('--dur', ms + 'ms');
+    void bar.offsetWidth; // Animasyonu baştan başlat
+    bar.className = 'run';
+
+    feedback(kind);
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(finishResult, ms);
+  }
+
+  function finishResult() {
+    const kind = $('overlay').dataset.kind;
+    hideOverlay();
+    busy = false;
+    lastEnd = Date.now();
+    // Hata/meşgul durumunda aynı QR hemen tekrar okutulabilsin
+    if (kind === 'error' || kind === 'busy' || kind === 'unreadable') lastCode = '';
+  }
+
+  function hideOverlay() {
+    clearTimeout(hideTimer);
+    $('overlay').hidden = true;
+  }
+
+  // Sonuç ekranına dokunma: sonucu erken kapatır / bekleyen isteği iptal eder
+  $('overlay').addEventListener('click', () => {
+    if ($('overlay').dataset.state === 'pending') {
+      reqSeq++; // Gelecek cevap yok sayılsın
+      hideOverlay();
+      busy = false;
+      lastCode = '';
+    } else {
+      finishResult();
+    }
+  });
+
+  // ============================== SAYAÇ ==============================
+  function refreshStats() {
+    if (!token) return;
+    server('getStats', token)
+      .then((r) => {
+        setNet(true);
+        if (r.auth === false) { sessionExpired('Oturum süresi doldu veya PIN değişti. PIN\'i tekrar girin.'); return; }
+        updateStats(r);
+      })
+      .catch(() => setNet(false));
+  }
+
+  function updateStats(s) {
+    $('entered').textContent = s.entered;
+    $('total').textContent = s.total;
+    $('progressFill').style.width = (s.total ? Math.min(100, s.entered / s.total * 100) : 0) + '%';
+  }
+
+  // ============================== SES / TİTREŞİM ==============================
+  function unlockAudio() {
+    userTapped = true;
+    $('tapHint').hidden = true;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) { /* Ses desteklenmiyor */ }
+  }
+  document.addEventListener('pointerdown', unlockAudio, { passive: true });
+
+  function beep(freq, start, duration, wave) {
+    const t = audioCtx.currentTime + start;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = wave;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.35, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + duration + 0.05);
+  }
+
+  function feedback(kind) {
+    try { if (navigator.vibrate) navigator.vibrate(VIEW[kind].vibrate); } catch (e) {} // iPhone desteklemez
+    try { if (audioCtx) (SOUNDS[kind] || []).forEach((s) => beep(s[0], s[1], s[2], s[3])); } catch (e) {}
+  }
+
+  // ============================== EKRAN AÇIK KALSIN ==============================
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !document.hidden) wakeLock = await navigator.wakeLock.request('screen');
+    } catch (e) { /* Desteklenmiyorsa telefonun ekran kapanma süresini uzatın */ }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !$('app').hidden) {
+      requestWakeLock();
+      refreshStats();
+    }
+  });
+</script>
+</body>
+</html>
