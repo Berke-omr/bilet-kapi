@@ -502,7 +502,7 @@
 
     if (kind === 'valid') {
       name = r.name || '(isimsiz)';
-      detail = [r.type, 'Giriş: ' + r.time].filter(Boolean).join(' · ');
+      detail = 'Giriş: ' + r.time;
     } else if (kind === 'used') {
       name = r.name || '';
       detail = 'İlk giriş: ' + r.firstTime;
